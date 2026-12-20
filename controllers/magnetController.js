@@ -4,6 +4,7 @@
 const { Database } = require('../models/db');
 const redis = require('redis');
 const elasticsearch = require('../models/elasticsearch');
+const { classifyFiles, matchesContentFilters, normalizeKind, parseSize, pwdHintOf, formatMix } = require('../utils/magnetKinds');
 
 // Initialize database
 const db = new Database();
@@ -615,7 +616,10 @@ exports.search = async (req, res) => {
     return res.redirect('/');
   }
 
-  if (query.length < 3) {
+  // Minimum query length: CJK characters are word-complete on their own
+  // (1 char is a valid search, e.g. 长沙 / 电影), Latin script keeps 3.
+  const hasCJK = /[぀-ヿ㐀-䶿一-鿿豈-﫿]/.test(query);
+  if (query.length < (hasCJK ? 1 : 3)) {
     return res.render('error', { title: res.locals.site_name, error: 'You must type a longer search query.' });
   }
 
@@ -628,8 +632,29 @@ exports.search = async (req, res) => {
     });
   }
 
+  // Content filters — same semantics as the dsearch CLI:
+  //   ?kind=video|archive|audio|image|doc|other  dominant content type
+  //   ?zip=heavy|none                             zip-heavy only / exclude zip-heavy
+  //   ?pwd=1|0                                      密码类 (password-mentioned) only / exclude
+  //   ?minvideo=1G                                   minimum video bytes
+  const filters = {
+    kind: normalizeKind(req.query.kind),
+    zipHeavy: req.query.zip === 'heavy' ? true : req.query.zip === 'none' ? false : null,
+    pwd: req.query.pwd === '1' ? true : req.query.pwd === '0' ? false : null,
+    minVideo: req.query.minvideo ? parseSize(req.query.minvideo) : null,
+  };
+  const hasFilters = !!(filters.kind || filters.zipHeavy != null || filters.pwd != null || filters.minVideo != null);
+
   const startTime = Date.now();
-  const cacheKey = `search_${query.toLowerCase()}_page_${page}`;
+  const filterSig = hasFilters
+    ? [
+        filters.kind || '-',
+        filters.zipHeavy == null ? '-' : filters.zipHeavy ? 'h' : 'n',
+        filters.pwd == null ? '-' : filters.pwd ? '1' : '0',
+        filters.minVideo == null ? '-' : String(filters.minVideo),
+      ].join('_')
+    : '';
+  const cacheKey = `search_${query.toLowerCase()}_page_${page}` + (filterSig ? `_f${filterSig}` : '');
 
   try {
     // Check if Elasticsearch is enabled and connected
@@ -684,63 +709,101 @@ exports.search = async (req, res) => {
         
         if (db.type === 'mongodb') {
           // For MongoDB, use countDocuments but with a limit
-          count = await db.countDocuments(countQuery);
-          if (count > MAX_COUNT_ESTIMATE) count = MAX_COUNT_ESTIMATE;
-          
-          results = await db.find(countQuery, {
-            skip: page * limit,
-            limit: limit
-          });
-        } else {
-          // For SQLite, we need special handling for the LIKE operator
-          if (query.length !== 40) {
-            // Use custom SQLite search for name with a maximum count constraint
-            count = await new Promise((resolve, reject) => {
-              const countTimer = setTimeout(() => {
-                console.warn('Count query took too long, using estimate');
-                resolve(MAX_COUNT_ESTIMATE);
-              }, 5000);
-              
-              db.db.get('SELECT COUNT(*) as count FROM magnets WHERE name LIKE ? LIMIT ?', 
-                [`%${query}%`, MAX_COUNT_ESTIMATE], 
-                (err, row) => {
-                  clearTimeout(countTimer);
-                  if (err) reject(err);
-                  else resolve(row ? row.count : 0);
-                }
-              );
-            });
-            
-            results = await new Promise((resolve, reject) => {
-              const queryTimer = setTimeout(() => {
-                console.warn('Search query took too long, aborting');
-                reject(new Error('Query timeout'));
-              }, 10000);
-              
-              db.db.all(
-                'SELECT * FROM magnets WHERE name LIKE ? LIMIT ? OFFSET ?',
-                [`%${query}%`, limit, page * limit],
-                (err, rows) => {
-                  clearTimeout(queryTimer);
-                  if (err) reject(err);
-                  else {
-                    // Convert files string to array for each row
-                    rows.forEach(row => {
-                      row.files = row.files ? JSON.parse(row.files) : [];
-                    });
-                    resolve(rows);
-                  }
-                }
-              );
-            });
+          if (hasFilters) {
+            results = await db.find(countQuery);
           } else {
-            // Direct infohash search
             count = await db.countDocuments(countQuery);
+            if (count > MAX_COUNT_ESTIMATE) count = MAX_COUNT_ESTIMATE;
+
             results = await db.find(countQuery, {
               skip: page * limit,
               limit: limit
             });
           }
+        } else {
+          // For SQLite, we need special handling for the LIKE operator
+          if (query.length !== 40) {
+            if (hasFilters) {
+              // Fetch every LIKE match; the content filters below count and paginate.
+              results = await new Promise((resolve, reject) => {
+                const queryTimer = setTimeout(() => {
+                  console.warn('Search query took too long, aborting');
+                  reject(new Error('Query timeout'));
+                }, 10000);
+
+                db.db.all(
+                  'SELECT * FROM magnets WHERE name LIKE ?',
+                  [`%${query}%`],
+                  (err, rows) => {
+                    clearTimeout(queryTimer);
+                    if (err) reject(err);
+                    else {
+                      // Convert files string to array for each row
+                      rows.forEach(row => {
+                        row.files = row.files ? JSON.parse(row.files) : [];
+                      });
+                      resolve(rows);
+                    }
+                  }
+                );
+              });
+            } else {
+              // Use custom SQLite search for name with a maximum count constraint
+              count = await new Promise((resolve, reject) => {
+                const countTimer = setTimeout(() => {
+                  console.warn('Count query took too long, using estimate');
+                  resolve(MAX_COUNT_ESTIMATE);
+                }, 5000);
+
+                db.db.get('SELECT COUNT(*) as count FROM magnets WHERE name LIKE ? LIMIT ?', 
+                  [`%${query}%`, MAX_COUNT_ESTIMATE], 
+                  (err, row) => {
+                    clearTimeout(countTimer);
+                    if (err) reject(err);
+                    else resolve(row ? row.count : 0);
+                  }
+                );
+              });
+
+              results = await new Promise((resolve, reject) => {
+                const queryTimer = setTimeout(() => {
+                  console.warn('Search query took too long, aborting');
+                  reject(new Error('Query timeout'));
+                }, 10000);
+
+                db.db.all(
+                  'SELECT * FROM magnets WHERE name LIKE ? LIMIT ? OFFSET ?',
+                  [`%${query}%`, limit, page * limit],
+                  (err, rows) => {
+                    clearTimeout(queryTimer);
+                    if (err) reject(err);
+                    else {
+                      // Convert files string to array for each row
+                      rows.forEach(row => {
+                        row.files = row.files ? JSON.parse(row.files) : [];
+                      });
+                      resolve(rows);
+                    }
+                  }
+                );
+              });
+            }
+          } else {
+            // Direct infohash search
+            if (!hasFilters) count = await db.countDocuments(countQuery);
+            results = await db.find(countQuery, hasFilters ? {} : {
+              skip: page * limit,
+              limit: limit
+            });
+          }
+        }
+        
+        // Content filters (kind/zip/pwd/min-video) need per-file classification,
+        // which SQL can't see into — filter here, then count and paginate.
+        if (hasFilters) {
+          results = results.filter((row) => matchesContentFilters(row.name, classifyFiles(row.files), filters));
+          count = results.length;
+          results = results.slice(page * limit, page * limit + limit);
         }
         
         // Process file data for rendering to avoid doing it in the template
@@ -761,6 +824,13 @@ exports.search = async (req, res) => {
     const endTime = Date.now();
     const { count = 0, results = [], source = 'database' } = searchResults || {};
 
+    // Attach content-mix metadata for the result cards (chips + 密码 badge).
+    results.forEach((item) => {
+      const cr = classifyFiles(item.files);
+      item.contentMix = formatMix(cr);
+      item.pwd = pwdHintOf(item.name, cr);
+    });
+
     const pages = {
       query: query || '',
       results: count,
@@ -770,13 +840,27 @@ exports.search = async (req, res) => {
       next: page + 1
     };
 
+    // Keep active content filters in the pagination links.
+    const filterParts = [];
+    if (filters.kind) filterParts.push('kind=' + filters.kind);
+    if (filters.zipHeavy != null) filterParts.push('zip=' + (filters.zipHeavy ? 'heavy' : 'none'));
+    if (filters.pwd != null) filterParts.push('pwd=' + (filters.pwd ? '1' : '0'));
+    if (filters.minVideo != null) filterParts.push('minvideo=' + filters.minVideo);
+    pages.filterQS = filterParts.length ? '&' + filterParts.join('&') : '';
+
     res.render('search', {
       title: res.locals.site_name,
       results: results,
       trackers: getTrackers(),
       pages,
       timer: endTime - startTime,
-      searchSource: source
+      searchSource: source,
+      filters: {
+        kind: filters.kind || '',
+        zip: filters.zipHeavy == null ? '' : filters.zipHeavy ? 'heavy' : 'none',
+        pwd: filters.pwd == null ? '' : filters.pwd ? '1' : '0',
+        minvideo: req.query.minvideo != null ? String(req.query.minvideo) : '',
+      }
     });
   } catch (err) {
     console.error('Error during search:', err);

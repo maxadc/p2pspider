@@ -425,18 +425,40 @@ class Database {
     if (Object.keys(query).length === 0) return '';
     
     const clauses = [];
+    const quote = (s) => `'${String(s).replace(/'/g, "''")}'`;
+    const addCondition = (key, op, value) => {
+      if (typeof value === 'string') {
+        // Check if value contains % for LIKE queries
+        if (op === '=' && value.includes('%')) {
+          // ESCAPE '\' only when the value carries backslash escapes, so
+          // existing unescaped callers behave exactly as before.
+          const esc = value.includes('\\') ? " ESCAPE '\\'" : '';
+          clauses.push(`${key} LIKE ${quote(value)}${esc}`);
+        } else {
+          clauses.push(`${key} ${op} ${quote(value)}`);
+        }
+      } else if (typeof value === 'number') {
+        clauses.push(`${key} ${op} ${value}`);
+      } else if (value == null) {
+        clauses.push(`${key} IS NULL`);
+      }
+    };
+    
     for (const key in query) {
       const value = query[key];
       
-      if (typeof value === 'string') {
-        // Check if value contains % for LIKE queries
-        if (value.includes('%')) {
-          clauses.push(`${key} LIKE '${value}'`);
-        } else {
-          clauses.push(`${key} = '${value}'`);
+      if (Array.isArray(value)) {
+        // Several values for one key are ANDed — used by the JSON API for
+        // multi-word LIKE search (same semantics as dsearch).
+        for (const v of value) addCondition(key, '=', v);
+      } else if (value && typeof value === 'object') {
+        // Mongo-style operator object, e.g. { totalSize: { $gte: n, $lte: m } }
+        const OPS = { $eq: '=', $ne: '!=', $gt: '>', $gte: '>=', $lt: '<', $lte: '<=' };
+        for (const op of Object.keys(value)) {
+          addCondition(key, OPS[op] || '=', value[op]);
         }
-      } else if (typeof value === 'number') {
-        clauses.push(`${key} = ${value}`);
+      } else {
+        addCondition(key, '=', value);
       }
     }
     

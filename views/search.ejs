@@ -28,17 +28,51 @@
                 </div>
               </div>
             <% } %>
+
+            <% if (pages.query) { %>
+            <% var flt = (typeof filters !== 'undefined' && filters) || { kind: '', zip: '', pwd: '', minvideo: '' }; %>
+            <form method="GET" action="/search" class="flex flex-wrap items-center justify-center gap-3 mb-8">
+              <input type="hidden" name="q" value="<%= pages.query %>">
+              <label class="flex items-center gap-2 text-sm font-medium text-dark-600">
+                <span>Type</span>
+                <select name="kind" onchange="this.form.submit()" class="bg-white border border-gray-200 rounded-lg px-3 py-2 text-sm shadow-sm cursor-pointer">
+                  <option value="">any</option>
+                  <% ['video', 'archive', 'audio', 'image', 'doc', 'other'].forEach(function(k) { %>
+                  <option value="<%= k %>"<% if (flt.kind === k) { %> selected<% } %>><%= k === 'archive' ? 'archive (zip)' : k %></option>
+                  <% }); %>
+                </select>
+              </label>
+              <label class="flex items-center gap-2 text-sm font-medium text-dark-600">
+                <span>Archive</span>
+                <select name="zip" onchange="this.form.submit()" class="bg-white border border-gray-200 rounded-lg px-3 py-2 text-sm shadow-sm cursor-pointer">
+                  <option value="">any</option>
+                  <option value="heavy"<% if (flt.zip === 'heavy') { %> selected<% } %>>zip-heavy only</option>
+                  <option value="none"<% if (flt.zip === 'none') { %> selected<% } %>>exclude zip-heavy</option>
+                </select>
+              </label>
+              <label class="flex items-center gap-2 text-sm font-medium text-dark-600">
+                <span title="name or file list mentions a password (密码 / 解压密码 / password / pwd)">Password</span>
+                <select name="pwd" onchange="this.form.submit()" class="bg-white border border-gray-200 rounded-lg px-3 py-2 text-sm shadow-sm cursor-pointer">
+                  <option value="">any</option>
+                  <option value="0"<% if (flt.pwd === '0') { %> selected<% } %>>exclude</option>
+                  <option value="1"<% if (flt.pwd === '1') { %> selected<% } %>>only</option>
+                </select>
+              </label>
+              <input type="text" name="minvideo" value="<%= flt.minvideo %>" placeholder="min video size, e.g. 1G" class="bg-white border border-gray-200 rounded-lg px-3 py-2 text-sm shadow-sm w-44">
+              <button type="submit" class="bg-primary-500 hover:bg-primary-600 text-white font-medium py-2 px-5 rounded-lg shadow-sm text-sm cursor-pointer">Filter</button>
+            </form>
+            <% } %>
             
             <div class="flex justify-center gap-4 my-8">
               <% if (pages.current != 0) { %>
-                <button onclick="window.location.href='/search?q=<%= pages.query %>&p=<%= pages.previous %>'" 
+                <button onclick="window.location.href='/search?q=<%= pages.query %>&p=<%= pages.previous %><%= pages.filterQS %>'" 
                         class="bg-white py-2.5 px-6 rounded-lg shadow-sm hover:shadow-md border border-gray-100 text-dark-800 font-medium flex items-center gap-2 transition-all duration-300 hover:-translate-x-1 transform">
                   <i class="fas fa-chevron-left text-primary-500"></i>
                   <span>Previous</span>
                 </button>
               <% } %>
               <% if (pages.available >= pages.next) { %>
-                <button onclick="window.location.href='/search?q=<%= pages.query %>&p=<%= pages.next %>'" 
+                <button onclick="window.location.href='/search?q=<%= pages.query %>&p=<%= pages.next %><%= pages.filterQS %>'" 
                         class="bg-white py-2.5 px-6 rounded-lg shadow-sm hover:shadow-md border border-gray-100 text-dark-800 font-medium flex items-center gap-2 transition-all duration-300 hover:translate-x-1 transform">
                   <span>Next</span>
                   <i class="fas fa-chevron-right text-primary-500"></i>
@@ -62,6 +96,12 @@
                     <span class="select-all font-mono bg-gray-50 px-2 py-1 rounded text-dark-600 border border-gray-200 text-xs md:text-sm"><%= item.infohash %></span>
                     <% if (item.totalSize && item.formattedTotalSize) { %>
                       <span class="bg-gray-100 rounded-md px-2 py-1">Size: <%= item.formattedTotalSize %></span>
+                    <% } %>
+                    <% if (item.contentMix) { %>
+                      <span class="bg-gray-100 rounded-md px-2 py-1 font-mono" title="content mix by bytes — V=video Z=archive A=audio I=image D=doc O=other"><%= item.contentMix %></span>
+                    <% } %>
+                    <% if (item.pwd) { %>
+                      <span class="bg-gray-100 rounded-md px-2 py-1" title="name or file list mentions a password (解压密码.txt / 密码点这个.txt / password…)">🔑 pwd</span>
                     <% } %>
                   </div>
                   
@@ -141,14 +181,14 @@
         <% if (typeof pages !== 'undefined') { %>
           <div class="flex justify-center gap-4 mt-10">
             <% if (pages.current != 0) { %>
-              <button onclick="window.location.href='/search?q=<%= pages.query %>&p=<%= pages.previous %>'" 
+              <button onclick="window.location.href='/search?q=<%= pages.query %>&p=<%= pages.previous %><%= pages.filterQS %>'" 
                       class="bg-white py-2.5 px-6 rounded-lg shadow-sm hover:shadow-md border border-gray-100 text-dark-800 font-medium flex items-center gap-2 transition-all duration-300 hover:-translate-x-1 transform">
                 <i class="fas fa-chevron-left text-primary-500"></i>
                 <span>Previous</span>
               </button>
             <% } %>
             <% if (pages.available >= pages.next) { %>
-              <button onclick="window.location.href='/search?q=<%= pages.query %>&p=<%= pages.next %>'" 
+              <button onclick="window.location.href='/search?q=<%= pages.query %>&p=<%= pages.next %><%= pages.filterQS %>'" 
                       class="bg-white py-2.5 px-6 rounded-lg shadow-sm hover:shadow-md border border-gray-100 text-dark-800 font-medium flex items-center gap-2 transition-all duration-300 hover:translate-x-1 transform">
                 <span>Next</span>
                 <i class="fas fa-chevron-right text-primary-500"></i>
